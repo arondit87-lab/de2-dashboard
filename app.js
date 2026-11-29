@@ -10,6 +10,7 @@ if (liveServer) {
   const dashboard = new URL("/", location.href);
   dashboard.port = "8766";
   element("linux-dashboard").href = dashboard.href;
+  element("ssh-terminal").href = new URL("terminal.html", dashboard).href;
 } else {
   element("mode").textContent = "OFFLINE";
   element("connection").textContent = "저장한 결과를 볼 수 있는 오프라인 Workbench입니다.";
