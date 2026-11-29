@@ -2,8 +2,14 @@
 
 (() => {
   const byId = (id) => document.getElementById(id);
-  const live = ["http:", "https:"].includes(location.protocol)
-    && new URLSearchParams(location.search).get("live") === "1";
+  const query = new URLSearchParams(location.search);
+  const pagesHost = location.hostname === "arondit87-lab.github.io";
+  const testHost = ["localhost", "127.0.0.1"].includes(location.hostname) && query.get("remote-test") === "1";
+  const remote = query.get("remote") === "1" && (testHost || (
+    location.protocol === "https:" && pagesHost &&
+    /^\/de2-dashboard\/linux\/site\/(?:index\.html)?$/.test(location.pathname)
+  ));
+  const live = ["http:", "https:"].includes(location.protocol) && !pagesHost && !remote && query.get("live") === "1";
   const interval = 60000;
   const maxFile = 1024 * 1024;
   const unknown = "확인 불가";
@@ -139,7 +145,7 @@
     const at = sample ? timestamp.format(new Date(sample.capturedAt)) : "";
     let message = sample
       ? (source === "file" ? fileName + " · " : source === "cache" ? "최근 저장된 측정 · " : "보드 측정 · ") + at
-      : live ? "보드에서 첫 측정을 기다리는 중입니다." : "분석할 상태 파일을 선택하세요.";
+      : live || remote ? "보드에서 첫 측정을 기다리는 중입니다." : "분석할 상태 파일을 선택하세요.";
     if (stale && sample) message += " · 이전 측정";
     if (request) message += " · 보드에서 읽는 중";
     byId("status").textContent = message;
@@ -349,7 +355,54 @@
       if (type === "drop") openFile(event.dataTransfer.files[0]);
     });
   }
-  if (live) {
+  if (remote) {
+    let initialKey = null;
+    if (location.hash.startsWith("#de2-key=")) {
+      initialKey = new URLSearchParams(location.hash.slice(1)).get("de2-key");
+      history.replaceState(history.state, "", location.pathname + location.search);
+    }
+    byId("empty").hidden = true;
+    status();
+    document.addEventListener("de2-remote-reading", ({ detail }) => {
+      if (source === "file" || detail.visibility !== "private") return;
+      if (!detail.reading.snapshot) {
+        stale = true;
+        status();
+        if (!sample) byId("status").textContent = "보드 연결 실패 · 아직 수집된 측정이 없습니다.";
+        return;
+      }
+      try {
+        sample = cleanSnapshot(detail.reading.snapshot);
+        source = "remote";
+        stale = detail.stale || detail.reading.status !== "online";
+        setError();
+        render();
+      } catch (error) {
+        stale = true;
+        status();
+        setError(error.message);
+      }
+    });
+    document.addEventListener("de2-remote-message", ({ detail }) => {
+      if (source === "file") return;
+      if (detail.locked && sample) {
+        sample = null;
+        source = "";
+        for (const id of ["available", "total", "free", "kernel", "arch", "uptime", "cpu", "load",
+                          "storage", "usb", "network", "process-count"]) byId(id).replaceChildren();
+        byId("process-table").tBodies[0].replaceChildren();
+        byId("memory-bar").firstElementChild.style.width = "0";
+        byId("dashboard").hidden = byId("nav").hidden = byId("save").disabled = true;
+        setError();
+      }
+      stale = Boolean(sample);
+      status();
+      if (!sample) byId("status").textContent = detail.message;
+    });
+    import("../../remote-status.js")
+      .then(({ mountRemoteStatus }) => mountRemoteStatus(byId("remote-status"), initialKey))
+      .catch(() => setError("원격 상태 화면을 열지 못했습니다. 페이지를 새로 고쳐 주세요."));
+  } else if (live) {
     byId("refresh").hidden = byId("poll").hidden = false;
     if (!document.hidden) collect(true);
   } else if (byId("saved-snapshot")) {

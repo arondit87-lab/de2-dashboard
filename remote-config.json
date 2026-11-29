@@ -1,0 +1,6 @@
+{
+  "url": "https://raw.githubusercontent.com/arondit87-lab/de2-dashboard/de2-live/latest.json",
+  "visibility": "private",
+  "intervalSeconds": 120,
+  "staleAfterSeconds": 360
+}

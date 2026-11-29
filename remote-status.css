@@ -1,0 +1,25 @@
+#remote-status {
+  box-sizing: border-box; margin: 0 0 1rem; padding: 14px 17px;
+  border: 1px solid #cbd8de; border-inline-start: 4px solid #78909c;
+  border-radius: 6px; background: #fff; color: #173746;
+}
+#remote-status[data-fresh="true"] { border-inline-start-color: #187b6d; }
+#remote-status[hidden], #remote-status [hidden] { display: none; }
+#remote-status .remote-head, #remote-status .remote-pair {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 7px 14px;
+}
+#remote-status h2 { margin: 0; font-size: 19px; font-weight: 700; color: #173746; }
+#remote-status .remote-state { font-size: 13px; color: #586774; }
+#remote-status[data-fresh="true"] .remote-state { color: #12695d; }
+#remote-status .remote-detail { margin-inline-start: auto; color: #12695d; }
+#remote-status .remote-note { color: #526874; margin: 4px 0 0; font-size: 13px; }
+#remote-status .remote-metrics {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 105px), 1fr));
+  margin: 12px 0 0; gap: 10px 16px;
+}
+#remote-status dt { color: #526874; font-size: 12px; }
+#remote-status dd { margin: 3px 0 0; font-size: 18px; font-weight: 650; line-height: 1.25; }
+#remote-status .remote-pair { margin-top: 10px; }
+#remote-status .remote-pair label { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+#remote-status .remote-pair input[type="password"] { width: 15em; max-width: 100%; }
+#remote-status .remote-forget { margin-top: 9px; }

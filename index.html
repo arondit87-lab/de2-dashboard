@@ -7,10 +7,33 @@
 <title>DE2 Hardware Workbench</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="./style.css">
+<script>
+(() => {
+  const pages = location.hostname === "arondit87-lab.github.io" &&
+    ["/de2-dashboard/", "/de2-dashboard/index.html"].includes(location.pathname);
+  const localTest = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname) &&
+    new URLSearchParams(location.search).get("remote-test") === "1";
+  if (!pages && !localTest) return;
+  const fragment = new URLSearchParams(location.hash.slice(1));
+  const key = fragment.get("de2-key");
+  if (key !== null) history.replaceState(history.state, "", location.pathname + location.search);
+  document.addEventListener("DOMContentLoaded", async () => {
+    const panel = document.getElementById("remote-status");
+    panel.hidden = false;
+    try {
+      const {mountRemoteStatus} = await import("./remote-status.js");
+      await mountRemoteStatus(panel, key);
+    } catch {
+      panel.textContent = "DE2 실시간 상태 화면을 불러오지 못했습니다. 페이지를 새로 고쳐 주세요.";
+    }
+  }, {once: true});
+})();
+</script>
 <script src="./waveform-view.js" defer></script>
 <script src="./app.js" defer></script>
 </head>
 <body>
+<section id="remote-status" aria-label="DE2 실시간 상태" hidden></section>
 <header class="toolbar">
   <h1>DE2 Hardware Workbench</h1>
   <div class="toolbar-actions">
