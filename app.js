@@ -1,7 +1,9 @@
 "use strict";
 const element = id => document.getElementById(id);
-const liveServer = location.protocol === "http:" && location.port === "8765" &&
-  ["/", "/index.html"].includes(location.pathname);
+const liveServer = document.body.hasAttribute("data-live-workbench");
+const linuxMode = liveServer && new URLSearchParams(location.search).get("transport") !== "usb";
+const apiBase = linuxMode ? "./api/linux/" : "./api/";
+let linuxActions = [];
 const hardwareControls = ["connect", "refresh", "ping", "ports", "run"].map(element);
 let hardwareReady = false;
 hardwareControls.forEach(control => { control.disabled = true; });
@@ -11,6 +13,21 @@ if (liveServer) {
   dashboard.port = "8766";
   element("linux-dashboard").href = dashboard.href;
   element("ssh-terminal").href = new URL("terminal.html", dashboard).href;
+  const transport = element("transport");
+  transport.hidden = false;
+  transport.value = linuxMode ? "linux" : "usb";
+  transport.addEventListener("change", () => {
+    const target = new URL(location.href);
+    target.searchParams.set("transport", transport.value);
+    location.href = target.href;
+  });
+  if (linuxMode) {
+    element("mode").textContent = "Linux SSH";
+    element("connect").hidden = true;
+    element("connection").textContent = "Linux SSH · Refresh를 누르면 DE2의 장치 목록을 읽습니다.";
+    document.querySelector(".scope").textContent = "Refresh로 보드의 SD·USB 장치와 마운트 상태를 다시 읽습니다.";
+    document.querySelector("#sd-row").previousElementSibling.cells[1].textContent = "Linux";
+  }
 } else {
   element("mode").textContent = "OFFLINE";
   element("connection").textContent = "저장한 결과를 볼 수 있는 오프라인 Workbench입니다.";
@@ -76,7 +93,7 @@ let mediaRequest = null;
 let portCapture = null;
 let followedRadio = null;
 let history = [];
-const historyKey = liveServer ? "de2-captures" : "de2-offline-captures";
+const historyKey = linuxMode ? "de2-linux-workbench-captures" : liveServer ? "de2-captures" : "de2-offline-captures";
 try {
   const stored = JSON.parse(sessionStorage.getItem(historyKey) || "[]");
   if (Array.isArray(stored)) history = stored.filter(item => item && typeof item.action === "string");
@@ -93,6 +110,12 @@ const capacity = bytes => Number.isFinite(bytes) ? (bytes / (1024 * 1024)).toFix
 const display = value => value === null || value === undefined ? "N/A" :
   Array.isArray(value) || typeof value === "object" ? JSON.stringify(value) : String(value);
 const hex = value => "0x" + value.toString(16).toUpperCase();
+const linuxLabels = { identify: "SD 장치와 마운트 정보", "usb-info": "USB 장치 목록",
+  "read-block": "SD 블록 읽기 · SHA-256", "usb-read": "USB 블록 읽기 · SHA-256",
+  "usb-capacity": "USB 블록 장치 용량", ping: "PING · SSH 응답 확인" };
+function commandLabel(action, linux = linuxMode) {
+  return (linux && linuxLabels[action]) || commands[action] || action;
+}
 
 function node(tag, text, className) {
   const result = document.createElement(tag);
@@ -206,7 +229,8 @@ function renderDevices() {
     return row;
   });
   for (const item of peripherals) {
-    if (item.kind === "hub" || item.kind === "storage") continue;
+    if (item.kind === "hub" && (!linuxMode || item.port === 0)) continue;
+    if (item.kind === "storage" && (!linuxMode || usb?.devices?.some(device => device.usb_path === item.path))) continue;
     const row = node("tr");
     row.dataset.port = item.port;
     const cell = row.insertCell();
@@ -221,7 +245,8 @@ function renderDevices() {
     const detail = [item.model_name, item.class_name, item.protocol_name].filter(name => name && name !== item.display_name);
     if (detail.length) cell.append(node("small", detail.join(" · "), "usb-identity"));
     cell.append(node("small", item.vid + " / " + item.pid, "usb-identity"));
-    row.insertCell().textContent = item.kind === "keyboard" ? "HID 연결됨" :
+    row.insertCell().textContent = linuxMode ? (item.kind === "storage" ? "블록 장치 미확인" : "열거됨") :
+      item.kind === "keyboard" ? "HID 연결됨" :
       item.kind === "bluetooth" && usb?.bluetooth_keyboard?.state === "connected" ? "HID 키보드 연결됨" : "식별됨";
     results.push(row);
   }
@@ -235,7 +260,7 @@ function renderDevices() {
       row.insertCell().textContent = "HID 연결됨";
       results.unshift(row);
     }
-    for (const [port, error] of Object.entries(hub.port_errors)) {
+    for (const [port, error] of Object.entries(hub.port_errors || {})) {
       const row = node("tr");
       row.dataset.port = port;
       row.insertCell().textContent = "포트 " + port;
@@ -290,14 +315,16 @@ function renderCommands() {
   const isSD = deviceSelection === "sd0";
   const allowedBuild = action => writeActions.has(action) ? observedBuild === "0x260B1403" :
     !extendedCommands.has(action) || ["0x260B1402", "0x260B1403"].includes(observedBuild);
-  const options = (isSD ? [...Object.values(sdActions), ...sdTools] :
+  const options = linuxMode ? (isSD ? ["identify", "cmd13", "read-block"] :
+    deviceSelection === "usb-host" ? ["usb-info"] : ["usb-info", "usb-capacity", "usb-read"])
+    .filter(action => linuxActions.includes(action)) : (isSD ? [...Object.values(sdActions), ...sdTools] :
     radios[deviceSelection] ? [deviceSelection + "-scan", deviceSelection + "-results"] :
     deviceSelection === "usb-host" ? hostCommands : [...usbCommands, ...(device?.health?.commands || [])]).filter(allowedBuild);
-  if (!options.includes(selectedCommand)) selectedCommand = isSD ? "cmd13" : options[0];
+  if (!options.includes(selectedCommand)) selectedCommand = options.includes("cmd13") ? "cmd13" : options[0];
   const list = element("commands");
   const scroll = list.scrollTop;
-  const controls = (isSD && sdCatalog.length ? sdTools : options).map(action => commandButton(action));
-  const catalog = isSD ? sdCatalog.map(([code, name, status]) => {
+  const controls = (!linuxMode && isSD && sdCatalog.length ? sdTools : options).map(action => commandButton(action));
+  const catalog = !linuxMode && isSD ? sdCatalog.map(([code, name, status]) => {
     const action = sdActions[code];
     if (action && allowedBuild(action)) return commandButton(action);
     return node("div", code + " (" + name + ") · " + (action ?
@@ -307,10 +334,12 @@ function renderCommands() {
   list.replaceChildren(...catalog, ...controls);
   list.scrollTop = scroll;
   renderParameters();
+  element("run").disabled = !hardwareReady || busy || !selectedCommand;
 
   function commandButton(action) {
-    const control = button(commands[action], () => { selectedCommand = action; renderCommands(); });
+    const control = button(commandLabel(action), () => { selectedCommand = action; renderCommands(); });
     control.setAttribute("aria-pressed", String(action === selectedCommand));
+    control.disabled = !liveServer || busy;
     return control;
   }
 }
@@ -331,14 +360,14 @@ function renderParameters() {
   const rcaArg = rca ? rca + "0000" : "카드에서 자동 확인";
   const args = { cmd6: "0x00FFFFFF", cmd13: rcaArg, scr: "0x00000000", "sd-status": "0x00000000",
     "sd-written-blocks": "0x00000000" };
-  if (["read-block", "multi-read", "sd-write"].includes(action)) {
+  if (!linuxMode && ["read-block", "multi-read", "sd-write"].includes(action)) {
     const lba = element("lba").valueAsNumber;
     const address = lba * (sdDevice?.addressing === "byte" ? 512 : 1);
     args[action] = !sdDevice?.addressing ? "카드에서 주소 모드 확인"
       : Number.isInteger(address) && address >= 0 && address <= 0xFFFFFFFF
         ? "0x" + address.toString(16).toUpperCase().padStart(8, "0") : "LBA 범위 확인";
   }
-  setVisible("sd-argument", Object.hasOwn(args, action));
+  setVisible("sd-argument", !linuxMode && Object.hasOwn(args, action));
   element("sd-argument").value = args[action] || "";
   const notes = {
     cmd6: "Mode 0 · 기능 설정 조회. ACMD51을 먼저 실행하세요.",
@@ -355,11 +384,21 @@ function renderParameters() {
     "multi-read": "연속 512바이트 블록 1~2개를 읽고 CMD12로 종료합니다.",
     probe: "카드 초기화 시퀀스를 실행합니다."
   };
-  element("parameter-note").textContent = notes[action] || "";
+  element("parameter-note").textContent = !liveServer ? "저장된 캡처를 보고 있습니다. 보드 명령은 집의 실시간 Workbench에서 실행하세요." :
+    linuxMode && ["read-block", "usb-read"].includes(action) ? "첫 2 GiB 이내에서 논리 블록 하나를 읽고 SHA-256을 표시합니다." :
+    linuxMode && action === "cmd13" ? "Linux SD 진단 드라이버가 CMD13 상태와 CMD17 LBA 0의 CRC를 확인합니다." :
+    linuxMode && !action ? "Refresh로 사용 가능한 장치를 확인하세요." : notes[action] || "";
 }
 
 function captureName(capture) {
-  return capture.waveform?.command_label || commands[capture.action] || capture.action || "Snapshot";
+  return capture.waveform?.command_label || commandLabel(capture.action, capture.transport === "Linux SSH") || "Snapshot";
+}
+
+function captureTab(capture) {
+  if (capture.transport === "Linux SSH" && !Object.keys(capture.registers || {}).length) {
+    return capture.action === "ports" ? "Ports" : "Overview";
+  }
+  return defaultTab(capture.action);
 }
 
 function choose(capture, { preferredTab } = {}) {
@@ -387,7 +426,7 @@ function choose(capture, { preferredTab } = {}) {
   search = "";
   if (preferredTab) tab = preferredTab;
   element("mode").textContent = capture.example === true ? "OFFLINE · 예시" :
-    liveServer && capture.source === "LIVE" ? "LIVE" : "OFFLINE";
+    liveServer && capture.source === "LIVE" ? (linuxMode ? "Linux SSH" : "LIVE") : "OFFLINE";
   element("export").disabled = false;
   render();
 }
@@ -610,6 +649,14 @@ function fieldTable(rows, all) {
 
 function overview() {
   const device = current.usb_device || current.device;
+  if (current.transport === "Linux SSH") {
+    const panel = node("div", undefined, "inner");
+    panel.append(pairs({"측정": captureName(current), "시각": current.captured_at, "연결": current.transport,
+      ...(current.lba != null ? {"LBA": current.lba} : {}),
+      ...(current.bytes != null ? {"데이터 바이트": current.bytes} : {}), ...current.decoded}));
+    appendUsbIdentities(panel, current.usb);
+    return panel;
+  }
   const data = {
     "Device": device?.id, "Mode / Source": current.source, "Command": captureName(current),
     "Generation / Session": device?.session ?? device?.generation, "Captured at": current.captured_at,
@@ -760,6 +807,13 @@ function workbench() {
 
 function portPanel() {
   const capture = portCapture;
+  if (capture?.transport === "Linux SSH") {
+    const panel = node("div", undefined, "inner");
+    panel.append(pairs({"측정 시각": capture.captured_at, ...capture.decoded}));
+    appendUsbIdentities(panel, capture.usb);
+    return panel;
+  }
+  if (linuxMode && !capture) return node("p", "Port Status를 눌러 보드의 포트 상태를 읽으세요.", "inner");
   const sd = capture?.device || (!liveServer && current?.device);
   const dev = capture?.usb_device_port;
   const host = capture?.usb || usb;
@@ -879,7 +933,7 @@ function bondPanel(panel, directory, scan, keyboard, actionable) {
 function radioPanel(kind) {
   const {key, tab: title} = radios[kind];
   const panel = node("div", undefined, "inner");
-  const live = liveServer && current?.source === "LIVE";
+  const live = liveServer && !linuxMode && current?.source === "LIVE";
   const scan = (live && followedRadio === kind ? usb?.[key] : null) || current?.[key] || current?.usb?.[key] || (live ? usb?.[key] : null);
   const keyboard = kind === "bluetooth" && ((live && followedRadio === kind ? usb?.bluetooth_keyboard : null)
     || current?.bluetooth_keyboard || current?.usb?.bluetooth_keyboard);
@@ -958,7 +1012,10 @@ function radioPanel(kind) {
 
 function render() {
   disconnectWaveform();
-  element("tabs").replaceChildren(...tabs.map(label => {
+  const linuxView = current?.transport === "Linux SSH" || (linuxMode && !current);
+  const availableTabs = linuxView ? ["Overview", "Registers", "Fields", ...(current?.raw_hex ? ["Raw Data"] : []), "Ports"] : tabs;
+  if (!availableTabs.includes(tab)) tab = "Overview";
+  element("tabs").replaceChildren(...availableTabs.map(label => {
     const control = button(label, () => {
       tab = label;
       followedRadio = current?.source === "LIVE" ? Object.keys(radios).find(kind => radios[kind].tab === tab) : null;
@@ -972,7 +1029,7 @@ function render() {
     const time = new Date(capture.captured_at);
     const label = (Number.isNaN(time.valueOf()) ? "" : time.toLocaleTimeString("ko-KR") + " · ") +
       captureName(capture) + " [" + (capture.example === true ? "예시" : capture.source) + "]";
-    const preferred = tab === "SD Command Workbench" ? tab : defaultTab(capture.action);
+    const preferred = tab === "SD Command Workbench" ? tab : captureTab(capture);
     return button(label, () => {
       followedRadio = null;
       choose(capture, { preferredTab: preferred });
@@ -984,7 +1041,8 @@ function render() {
     "SD Command Workbench": workbench, Ports: portPanel, "Wi-Fi": () => radioPanel("wifi"), Bluetooth: () => radioPanel("bluetooth"), Waveform: () => waveformPanel(waveformCapture, current?.waveform_error) };
   const surface = element("surface");
   surface.replaceChildren(current || tab === "Ports" || tab === "Waveform" ? panels[tab]() :
-    node("p", liveServer ? "Connect USB를 누르거나 저장한 결과를 여세요." : "Open Results…에서 저장한 결과를 여세요.", "inner"));
+    node("p", linuxMode ? "Refresh로 Linux 보드의 SD·USB 장치를 읽으세요." :
+      liveServer ? "Connect USB를 누르거나 저장한 결과를 여세요." : "Open Results…에서 저장한 결과를 여세요.", "inner"));
   if (tab === "Registers" || tab === "Fields") {
     const row = surface.querySelector("tbody .selected");
     const wrap = row?.closest(".table-wrap");
@@ -993,7 +1051,7 @@ function render() {
 }
 
 async function watchMedia() {
-  if (!hardwareReady || document.hidden || busy || mediaRequest || current?.source !== "LIVE" ||
+  if (linuxMode || !hardwareReady || document.hidden || busy || mediaRequest || current?.source !== "LIVE" ||
       !(sdDevice?.filesystem_supported || usb?.filesystem_supported)) return;
   mediaRequest = (async () => {
     const response = await fetch("/api/media-watch", { method: "POST", headers: {
@@ -1029,13 +1087,13 @@ async function watchMedia() {
   await mediaRequest;
 }
 
-if (liveServer) {
+if (liveServer && !linuxMode) {
   setInterval(watchMedia, 4000);
   document.addEventListener("visibilitychange", watchMedia);
 }
 
 async function run(action, captureWaveform = false, keyboardTarget = null) {
-  if (!hardwareReady || busy) return;
+  if (!hardwareReady || busy || (linuxMode && !linuxActions.includes(action))) return;
   const kind = keyboardTarget ? "bluetooth" : action.split("-")[0], radio = radios[kind];
   const job = ["read-check", "scan"].includes(action);
   const count = action === "multi-read" ? element("blocks") : countActions.has(action) ? element("count") : null;
@@ -1059,7 +1117,9 @@ async function run(action, captureWaveform = false, keyboardTarget = null) {
   if (radio) followedRadio = null;
   if (tab === "Waveform" || radio) render();
   hardwareControls.forEach(control => { control.disabled = true; });
-  announce(commands[action] + " · 실행 중…");
+  const progress = commandLabel(action) + (linuxMode ? " · DE2 SSH 응답 대기 중…" : " · 실행 중…");
+  announce(progress);
+  if (linuxMode) element("connection").textContent = progress;
   let observer;
   if (job) observer = setInterval(async () => {
     try {
@@ -1074,7 +1134,7 @@ async function run(action, captureWaveform = false, keyboardTarget = null) {
   try {
     const targetDevice = usb?.devices?.find(device => device.id === deviceSelection);
     if (mediaRequest) await mediaRequest;
-    const response = await fetch("/api/" + action, { method: "POST", headers: {
+    const response = await fetch(apiBase + action, { method: "POST", headers: {
       "X-DE2-Action": action, "X-DE2-Number": String(keyboardTarget?.row ?? parameter?.value ?? "0"),
       "X-DE2-Count": String(keyboardTarget?.expected ?? count?.value ?? "1"), "X-DE2-LUN": lun, "X-DE2-Capture": captureWaveform ? "1" : "0",
       "X-DE2-Pattern": pattern,
@@ -1085,6 +1145,18 @@ async function run(action, captureWaveform = false, keyboardTarget = null) {
     const data = await response.json();
     if (!response.ok) throw new Error(data.error);
     let capture = data.snapshot;
+    if (linuxMode) {
+      if (capture.transport !== "Linux SSH" || capture.action !== action) throw new Error("Linux 진단 응답을 확인할 수 없습니다.");
+      if (Array.isArray(capture.linux_actions)) linuxActions = capture.linux_actions;
+      updateDevice(capture.device);
+      updateUsb(capture.usb, capture.usb_device);
+      renderCommands();
+      element("connection").textContent = "Linux SSH · " + commandLabel(action) + " 완료 · " +
+        new Date(capture.captured_at).toLocaleString("ko-KR");
+      addCapture(capture, captureTab(capture));
+      announce(commandLabel(action) + " 완료");
+      return;
+    }
     if (keyboardTarget && usb && usb.generation === capture.bluetooth_keyboard?.generation) {
       usb = {...usb, bluetooth_keyboard: capture.bluetooth_keyboard};
     }
@@ -1125,7 +1197,9 @@ async function run(action, captureWaveform = false, keyboardTarget = null) {
     else if (capture.waveform_error) announce(commands[action] + " · " + capture.waveform_error, true);
     else announce("Ready · " + commands[action] + " 완료");
   } catch (error) {
-    announce(error.message, true);
+    const message = commandLabel(action) + " 실패 · " + error.message;
+    announce(message, true);
+    if (linuxMode) element("connection").textContent = message + (current ? " · 마지막 결과를 표시합니다." : "");
   } finally {
     busy = false;
     if (keyboardTarget && current?.source === "LIVE") followedRadio = kind;
@@ -1133,6 +1207,7 @@ async function run(action, captureWaveform = false, keyboardTarget = null) {
     clearInterval(observer);
     element("cancel").disabled = true;
     hardwareControls.forEach(control => { control.disabled = false; });
+    renderCommands();
   }
 }
 
@@ -1199,7 +1274,7 @@ element("file").addEventListener("change", async event => {
   try {
     if (file.size > 2 * 1024 * 1024) throw new Error("2 MiB 이하의 Snapshot JSON을 선택하세요.");
     const snapshot = normalizeSnapshot(JSON.parse(await file.text()));
-    addCapture({ ...snapshot, source: "OFFLINE" }, defaultTab(snapshot.action));
+    addCapture({ ...snapshot, source: "OFFLINE" }, captureTab(snapshot));
     announce((snapshot.example === true ? "예시 · " : "OFFLINE · ") + file.name);
   } catch (error) {
     announce(error.message, true);
@@ -1250,10 +1325,10 @@ async function initialize() {
     const example = { ...data.latest.snapshot, source: "OFFLINE", example: true };
     history = history.filter(capture => capture.example !== true);
     history.push(example);
-    choose(history[0], { preferredTab: defaultTab(history[0].action) });
+    choose(history[0], { preferredTab: captureTab(history[0]) });
     return;
   }
-  const [dictionary, latest, catalog] = await Promise.all(["./registers.json", "./api/latest", "./sd-commands.json"].map(async path => {
+  const [dictionary, latest, catalog] = await Promise.all(["./registers.json", apiBase + "latest", "./sd-commands.json"].map(async path => {
     const response = await fetch(path);
     if (!response.ok) throw new Error("웹 GUI 초기 데이터를 불러올 수 없습니다.");
     return response.json();
@@ -1264,6 +1339,7 @@ async function initialize() {
   definitions = dictionary.registers;
   sdCatalog = catalog;
   if (latest.usb_names) usbNameCatalog = latest.usb_names;
+  if (linuxMode) linuxActions = latest.linux_actions;
   hardwareReady = true;
   hardwareControls.forEach(control => { control.disabled = false; });
   observedBuild = latest.snapshot?.build || observedBuild;
@@ -1276,15 +1352,17 @@ async function initialize() {
       selectedCommand = latest.snapshot.action;
       renderCommands();
     }
-    element("connection").textContent = "Transport: USB Bulk · Vendor Bulk 64B · Last confirmed / cached · Build " +
-      latest.snapshot.build + " · RV32";
-    const initialTab = defaultTab(latest.snapshot.action);
+    element("connection").textContent = linuxMode ? "Linux SSH · 마지막 측정 " +
+      new Date(latest.snapshot.captured_at).toLocaleString("ko-KR") + " · Refresh로 다시 읽으세요." :
+      "Transport: USB Bulk · Vendor Bulk 64B · Last confirmed / cached · Build " + latest.snapshot.build + " · RV32";
+    const initialTab = captureTab(latest.snapshot);
     if (initialTab === "Bluetooth" && latest.usb?.bluetooth) followedRadio = "bluetooth";
     addCapture(latest.snapshot, initialTab);
     if (followedRadio === "bluetooth") watchMedia();
   }
-  else if (!current && history.length) choose(history[0], { preferredTab: defaultTab(history[0].action) });
+  else if (!current && history.length) choose(history[0], { preferredTab: captureTab(history[0]) });
   else render();
+  renderCommands();
 }
 
 initialize().catch(error => announce(error.message, true)).finally(() => { element("open").disabled = false; });

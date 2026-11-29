@@ -111,6 +111,10 @@ export function mountRemoteStatus(panel, initialKey = null) {
   const find = name => panel.querySelector(".remote-" + name);
   const state = find("state"), note = find("note"), metrics = find("metrics");
   const form = find("pair"), forget = find("forget"), detail = find("detail");
+  // On the published Workbench, Refresh reads the latest encrypted measurement.
+  // Hardware commands remain available on the home Workbench only.
+  const refresh = document.getElementById("remote-status") === panel && document.getElementById("commands")
+    ? document.getElementById("refresh") : null;
   let config, savedKey, key, needsPairing = false;
   let reading = null, controller = null, timer = 0, expiry = 0, retryAt = 0, nextPoll = 0;
   let persistent, session;
@@ -198,6 +202,7 @@ export function mountRemoteStatus(panel, initialKey = null) {
     }
     const active = new AbortController();
     controller = active;
+    if (refresh) refresh.disabled = true;
     const timeout = setTimeout(() => active.abort(), 20000);
     try {
       if (!config) {
@@ -264,6 +269,7 @@ export function mountRemoteStatus(panel, initialKey = null) {
       clearTimeout(timeout);
       if (controller === active) {
         controller = null;
+        if (refresh) refresh.disabled = false;
         if (!document.hidden && !needsPairing) {
           nextPoll = Date.now() + (config?.intervalSeconds ?? 60) * 1000;
           timer = setTimeout(poll, Math.max(nextPoll, retryAt) - Date.now());
@@ -274,6 +280,22 @@ export function mountRemoteStatus(panel, initialKey = null) {
   function cancel() {
     clearTimeout(timer);
     controller?.abort(); controller = null;
+    if (refresh) refresh.disabled = false;
+  }
+  if (refresh) {
+    refresh.textContent = "Refresh · 최신 Linux 측정";
+    refresh.disabled = false;
+    refresh.addEventListener("click", () => {
+      panel.scrollIntoView({block: "start"});
+      if (needsPairing) { form.elements.key.focus(); return; }
+      if (Date.now() < retryAt) {
+        note.textContent = "중계 요청 제한 · " + clock.format(retryAt) + " KST부터 다시 확인할 수 있습니다.";
+        return;
+      }
+      nextPoll = 0;
+      state.textContent = "최신 측정 확인 중";
+      poll();
+    });
   }
   form.addEventListener("submit", event => {
     event.preventDefault();
