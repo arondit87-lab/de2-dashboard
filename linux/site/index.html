@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#103d35">
+  <title>DE2 Linux · 보드 상태</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./style.css">
+  <script defer src="./app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">본문으로 이동</a>
+  <header class="mast">
+    <div class="mast-inner">
+      <span class="brand"><span class="chip" aria-hidden="true"></span>DE2 <span class="brand-sub">Linux</span></span>
+      <nav aria-label="분석 항목" id="nav" hidden>
+        <a href="#overview">시스템</a><a href="#devices">장치</a><a href="#processes">프로세스</a>
+      </nav>
+    </div>
+  </header>
+  <main id="main">
+    <div class="heading">
+      <div>
+        <h1>보드 상태</h1>
+        <p class="state" role="status" id="status">분석할 상태 파일을 선택하세요.</p>
+      </div>
+      <div class="actions">
+        <button type="button" class="primary" id="refresh" hidden>보드에서 읽기</button>
+        <button type="button" id="poll" aria-pressed="true" hidden>자동 갱신 켜짐 · 60초</button>
+        <button type="button" id="open">JSON 열기</button>
+        <button type="button" id="save" disabled>JSON 저장</button>
+        <input type="file" id="file" accept=".json,application/json" hidden>
+      </div>
+    </div>
+    <p class="error" id="error" role="alert" hidden></p>
+    <section id="empty" class="empty">
+      <div class="file-icon" aria-hidden="true"><span></span></div>
+      <h2 id="empty-title">상태 파일 열기</h2>
+      <p id="empty-help">DE2에서 수집한 JSON 파일을 여기에 놓거나 ‘JSON 열기’를 선택하세요.</p>
+    </section>
+    <div id="dashboard" hidden>
+      <section id="overview" aria-label="시스템 개요" class="overview">
+        <div class="memory">
+          <h2>사용 가능 메모리</h2>
+          <div class="memory-value" id="available"></div>
+          <div class="memory-bar" id="memory-bar" hidden><span></span></div>
+          <div class="memory-caption"><span id="total"></span><span id="free"></span></div>
+        </div>
+        <div class="system">
+          <h2>Linux 시스템</h2>
+          <dl>
+            <div><dt>커널</dt><dd id="kernel"></dd></div>
+            <div><dt>아키텍처</dt><dd id="arch"></dd></div>
+            <div><dt>가동 시간</dt><dd id="uptime"></dd></div>
+            <div><dt>CPU 사용률</dt><dd id="cpu"></dd></div>
+            <div><dt>평균 부하 <small>1 · 5 · 15분</small></dt><dd id="load"></dd></div>
+          </dl>
+        </div>
+      </section>
+      <section class="panel" id="devices">
+        <h2>저장장치</h2>
+        <div id="storage"></div>
+      </section>
+      <div class="dual">
+        <section class="panel">
+          <h2>USB 장치</h2>
+          <div id="usb"></div>
+        </section>
+        <section class="panel">
+          <h2>네트워크</h2>
+          <div id="network"></div>
+        </section>
+      </div>
+      <section class="panel" id="processes">
+        <div class="section-head"><h2>프로세스</h2><span class="muted" id="process-count"></span></div>
+        <p id="no-process-memory" class="empty-row" hidden>이 측정에는 프로세스별 메모리 수치가 없습니다.</p>
+        <table id="process-table">
+          <thead><tr>
+            <th scope="col" data-sort="pid"><button type="button">PID <span></span></button></th>
+            <th scope="col" data-sort="name"><button type="button">이름 <span></span></button></th>
+            <th scope="col" data-sort="rssKiB" id="process-memory-head"><button type="button"><b id="memory-label">상주 메모리</b> <span></span></button></th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+        <p id="no-processes" class="empty-row" hidden>수집된 프로세스가 없습니다.</p>
+      </section>
+    </div>
+    <noscript><p>이 대시보드는 JavaScript를 켜야 사용할 수 있습니다.</p></noscript>
+  </main>
+</body>
+</html>

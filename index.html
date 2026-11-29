@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="apple-mobile-web-app-title" content="DE2 Hardware Workbench">
+<title>DE2 Hardware Workbench</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="./style.css">
+<script src="./waveform-view.js" defer></script>
+<script src="./app.js" defer></script>
+</head>
+<body>
+<header class="toolbar">
+  <h1>DE2 Hardware Workbench</h1>
+  <div class="toolbar-actions">
+    <a id="linux-dashboard" href="./linux/site/index.html">Linux 상태</a>
+    <span id="mode" class="badge">LIVE</span>
+    <button id="connect">Connect USB</button>
+    <button id="ping">PING</button>
+    <button id="ports">Port Status</button>
+    <button id="open">Open Results…</button>
+    <select id="format" aria-label="내보내기 형식"><option value="json">Snapshot JSON</option><option value="bin">Raw Binary</option></select>
+    <button id="export" disabled>Export…</button>
+    <input type="file" id="file" accept=".json,application/json" hidden>
+  </div>
+</header>
+<p id="connection" class="connection">USB Bulk · Mac mini · 연결 상태를 확인하려면 Connect USB를 누르세요.</p>
+<div class="workspace">
+  <aside class="tools">
+    <h2 id="device-heading">Device Explorer</h2>
+    <div class="panel device">
+      <table aria-labelledby="device-heading">
+      <thead>
+        <tr><th scope="col">Device</th><th scope="col">상태</th></tr>
+      </thead>
+      <tbody>
+      <tr><td>▾ SD</td><td>cached</td></tr>
+      <tr class="selected" id="sd-row"><td><button id="device-name" class="row-button" aria-pressed="true">sd0</button></td><td id="device-state">N/A</td></tr>
+      <tr id="usb-root"><td><button id="usb-host" class="row-button" aria-pressed="false">▾ USB Host</button></td><td id="usb-state">N/A</td></tr>
+      </tbody>
+      <tbody id="usb-devices"></tbody>
+      </table>
+    </div>
+    <button id="refresh" class="wide">Refresh</button>
+    <h2 id="commands-heading">Supported Commands</h2>
+    <div id="commands" class="commands panel" role="group" aria-labelledby="commands-heading"></div>
+    <div class="parameters">
+      <label for="lba">LBA</label><input id="lba" type="number" value="1" min="0" step="1" max="4294967295">
+      <label for="blocks">블록 수</label><input id="blocks" type="number" value="2" min="1" step="1" max="2">
+      <label for="count">Count</label><input id="count" type="number" value="10" min="1" step="1" max="128">
+      <label for="stats">Stats CMD</label><input id="stats" type="number" value="17" min="0" step="1" max="63">
+      <label for="sd-argument">SD 인자</label><input id="sd-argument" type="text" readonly>
+      <label for="write-pattern">쓰기 바이트</label><input id="write-pattern" type="text" placeholder="예: 0xA5" autocomplete="off">
+    </div>
+    <p id="parameter-note"></p>
+    <div class="command-actions"><button id="run" class="primary">Run selected</button><button id="cancel" disabled>중단 요청</button></div>
+    <h2>Capture History</h2>
+    <div class="panel history" id="history"></div>
+  </aside>
+  <main>
+    <nav id="tabs" aria-label="진단 보기"></nav>
+    <div id="surface" class="surface"></div>
+  </main>
+  <aside class="inspector">
+    <h2>Field Description</h2>
+    <div class="panel" id="description"></div>
+  </aside>
+</div>
+<p class="scope">연결된 저장장치의 파일시스템은 Device Explorer에서 자동으로 갱신됩니다.</p>
+<footer id="notice" role="status">Ready</footer>
+</body>
+</html>
