@@ -1,6 +1,7 @@
 "use strict";
 const element = id => document.getElementById(id);
 const liveServer = document.body.hasAttribute("data-live-workbench");
+const publishedPage = !liveServer && document.documentElement.dataset.publishedWorkbench === "true";
 const linuxMode = liveServer && new URLSearchParams(location.search).get("transport") !== "usb";
 const apiBase = linuxMode ? "./api/linux/" : "./api/";
 let linuxActions = [];
@@ -25,13 +26,20 @@ if (liveServer) {
     element("mode").textContent = "Linux SSH";
     element("connect").hidden = true;
     element("connection").textContent = "Linux SSH · Refresh를 누르면 DE2의 장치 목록을 읽습니다.";
-    document.querySelector(".scope").textContent = "Refresh로 보드의 SD·USB 장치와 마운트 상태를 다시 읽습니다.";
-    document.querySelector("#sd-row").previousElementSibling.cells[1].textContent = "Linux";
+    document.querySelector(".scope").textContent = "USB 경로와 논리 포트는 Linux 열거 결과를 따릅니다. 전원만 사용하는 기기는 이 목록에서 식별할 수 없습니다.";
   }
 } else {
-  element("mode").textContent = "OFFLINE";
-  element("connection").textContent = "저장한 결과를 볼 수 있는 오프라인 Workbench입니다.";
-  document.querySelector(".scope").textContent = "Device Explorer에는 선택한 결과에 기록된 장치가 표시됩니다.";
+  element("mode").textContent = publishedPage ? "측정 대기" : "OFFLINE";
+  element("connection").textContent = publishedPage ? "등록 기기의 보드 측정을 기다리는 중입니다." : "Open Results…에서 저장한 결과를 여세요.";
+  document.querySelector(".scope").textContent = publishedPage
+    ? "USB 경로와 논리 포트는 Linux 열거 결과를 따릅니다. 전원만 사용하는 기기는 이 목록에서 식별할 수 없습니다."
+    : "Device Explorer에는 선택한 결과에 기록된 장치가 표시됩니다.";
+  if (location.protocol === "file:" && element("connection").dataset.liveUrl) {
+    const link = document.createElement("a");
+    link.href = element("connection").dataset.liveUrl;
+    link.textContent = "실시간 Workbench 열기";
+    element("connection").append(" · ", link);
+  }
 }
 const commands = {
   identify: "Identify (cached for SD)", cmd6: "CMD6 (SWITCH_FUNC) · Mode 0",
@@ -92,11 +100,16 @@ let mediaStamp = "";
 let mediaRequest = null;
 let portCapture = null;
 let followedRadio = null;
+let showingPublished = publishedPage;
+let publishedCapture = null;
+let publishedMessage = "등록 기기의 보드 측정을 기다리는 중입니다.";
+let publishedStale = true;
 let history = [];
 const historyKey = linuxMode ? "de2-linux-workbench-captures" : liveServer ? "de2-captures" : "de2-offline-captures";
 try {
   const stored = JSON.parse(sessionStorage.getItem(historyKey) || "[]");
-  if (Array.isArray(stored)) history = stored.filter(item => item && typeof item.action === "string");
+  if (Array.isArray(stored)) history = stored.filter(item => item && typeof item.action === "string" &&
+    item.example !== true && item.source !== "PUBLISHED");
 }
 catch { /* Capture history also works without browser storage. */ }
 const comparison = { A: null, B: null };
@@ -176,11 +189,13 @@ function updateDevice(device) {
   if (!device) return;
   sdDevice = device;
   const card = [device.id, device.product_name].filter(Boolean).join(" · ");
+  const size = Number.isFinite(device.capacity_bytes) && device.capacity_bytes > 0
+    ? " · " + capacity(device.capacity_bytes) : "";
   element("device-name").textContent = device.present
-    ? card + " / " + (device.card_type || "SD") + " · " + capacity(device.capacity_bytes) : device.id;
+    ? card + " / " + (device.card_type || "SD") + size : device.id;
   appendFilesystem(element("device-name"), device);
   element("device-state").textContent = device.busy ? "Busy" :
-    device.ready ? "Initialized" : device.present ? "Cached" : "N/A";
+    device.ready ? "Initialized" : device.present ? "확인됨" : "미확인";
 }
 
 function selectDevice(id) {
@@ -209,17 +224,22 @@ function renderDevices() {
   element("usb-root").classList.toggle("selected", host);
   element("usb-host").setAttribute("aria-pressed", String(host));
   const hub = usb?.hub;
+  const kernelUsb = showingPublished || linuxMode || ["Linux SSH", "GitHub Pages"].includes(current?.transport);
   const peripherals = namedUsbPeripherals(usb);
   const rootHub = peripherals.find(item => item.kind === "hub" && item.port === 0);
   element("usb-host").textContent = rootHub ? "▾ USB Host · " + rootHub.display_name : "▾ USB Host";
-  element("usb-state").textContent = hub ? hub.port_count + "포트" : usb?.state || "N/A";
+  element("usb-state").textContent = hub?.port_count ? hub.port_count + "포트" : usb?.state || "미확인";
   const results = (usb?.devices || []).map(device => {
     const row = node("tr");
-    row.dataset.port = hub?.storage_port || 0;
-    const location = hub?.storage_port ? "포트 " + hub.storage_port + " · " : "";
-    const storage = peripherals.find(item => item.kind === "storage" && item.port === (hub?.storage_port || 0));
+    const storage = device.usb_path ? peripherals.find(item => item.path === device.usb_path)
+      : kernelUsb ? null : peripherals.find(item => item.kind === "storage" && item.port === (hub?.storage_port || 0));
+    row.dataset.port = storage?.port ?? (kernelUsb ? 0 : hub?.storage_port || 0);
+    row.dataset.path = storage?.path || "";
+    const location = storage ? usbLocation(storage) + " · " :
+      !kernelUsb && hub?.storage_port ? "포트 " + hub.storage_port + " · " : "";
+    const size = Number.isFinite(device.capacity_bytes) && device.capacity_bytes > 0 ? " / " + capacity(device.capacity_bytes) : "";
     const control = button(location + device.id + " · " + (storage?.display_name || device.product || device.vendor || "Mass Storage") +
-      " / " + capacity(device.capacity_bytes), () => selectDevice(device.id), "row-button");
+      size, () => selectDevice(device.id), "row-button");
     appendFilesystem(control, device);
     const active = deviceSelection === device.id;
     row.classList.toggle("selected", active);
@@ -229,10 +249,11 @@ function renderDevices() {
     return row;
   });
   for (const item of peripherals) {
-    if (item.kind === "hub" && (!linuxMode || item.port === 0)) continue;
-    if (item.kind === "storage" && (!linuxMode || usb?.devices?.some(device => device.usb_path === item.path))) continue;
+    if (item.kind === "hub" && (!kernelUsb || item === rootHub)) continue;
+    if ((!kernelUsb && item.kind === "storage") || (kernelUsb && item.path && usb?.devices?.some(device => device.usb_path === item.path))) continue;
     const row = node("tr");
     row.dataset.port = item.port;
+    row.dataset.path = item.path || "";
     const cell = row.insertCell();
     const name = usbLocation(item) + " · " + item.display_name;
     const scan = usb?.[radios[item.kind]?.key];
@@ -245,10 +266,27 @@ function renderDevices() {
     const detail = [item.model_name, item.class_name, item.protocol_name].filter(name => name && name !== item.display_name);
     if (detail.length) cell.append(node("small", detail.join(" · "), "usb-identity"));
     cell.append(node("small", item.vid + " / " + item.pid, "usb-identity"));
-    row.insertCell().textContent = linuxMode ? (item.kind === "storage" ? "블록 장치 미확인" : "열거됨") :
+    row.insertCell().textContent = kernelUsb ? (item.kind === "storage" ? "블록 장치 미확인" : "열거됨") :
       item.kind === "keyboard" ? "HID 연결됨" :
       item.kind === "bluetooth" && usb?.bluetooth_keyboard?.state === "connected" ? "HID 키보드 연결됨" : "식별됨";
     results.push(row);
+  }
+  if (kernelUsb) {
+    const paths = new Set(peripherals.map(item => item.path));
+    for (const item of peripherals.filter(entry => entry.kind === "hub" && entry.path)) {
+      const count = item.port_count ?? (item === rootHub ? hub?.port_count : null);
+      if (!Number.isInteger(count) || count > 255) continue;
+      for (let port = 1; port <= count; port++) {
+        const path = item.path + "." + port;
+        if (paths.has(path)) continue;
+        const row = node("tr");
+        row.dataset.port = port;
+        row.dataset.path = path;
+        row.insertCell().textContent = usbLocation({path, port});
+        row.insertCell().textContent = "USB 데이터 장치 미열거";
+        results.push(row);
+      }
+    }
   }
   if (hub) {
     const keyboard = usb.keyboard_device;
@@ -268,10 +306,15 @@ function renderDevices() {
       results.push(row);
     }
   }
-  element("usb-devices").replaceChildren(...results.sort((a,b) => Number(a.dataset.port) - Number(b.dataset.port)));
+  element("usb-devices").replaceChildren(...results.sort((a,b) => kernelUsb && a.dataset.path && b.dataset.path
+    ? a.dataset.path.localeCompare(b.dataset.path, "en", {numeric: true}) : Number(a.dataset.port) - Number(b.dataset.port)));
 }
 
 function usbLocation(item) {
+  if (item.path) {
+    const hops = item.path.split(".").slice(1);
+    return hops.length ? "논리 포트 " + hops.join(".") + " (" + item.path + ")" : "USB 경로 " + item.path;
+  }
   return item.port ? "포트 " + item.port : "직결";
 }
 
@@ -287,9 +330,9 @@ function namedUsbPeripherals(host) {
     const protocolName = usbNameCatalog.protocols[triple.join("/")];
     return { ...item, class_name: className, protocol_name: protocolName,
       class_descriptor: useDevice ? "device" : "interface",
-      display_name: item.product || protocolName || className || item.label,
+      display_name: item.product || protocolName || className || usbNameCatalog.models[item.vid + ":" + item.pid] || item.label,
       model_name: usbNameCatalog.models[item.vid + ":" + item.pid],
-      product_at_limit: item.product?.length === 12 };
+      product_at_limit: !item.path && item.product?.length === 12 };
   });
 }
 
@@ -302,8 +345,9 @@ function appendUsbIdentities(panel, host) {
     if (item.model_name) product.append(node("small", item.model_name, "usb-identity"));
     const classification = node("span", item.class_name || "—");
     const descriptor = item.class_descriptor;
-    const triple = ["class", "subclass", "protocol"].map(key => formatByte(item[descriptor + "_" + key])).join("/");
-    classification.append(node("small", (descriptor === "device" ? "Device " : "Interface ") + triple, "usb-identity"));
+    const codes = ["class", "subclass", "protocol"].map(key => item[descriptor + "_" + key]);
+    if (codes.every(Number.isInteger)) classification.append(node("small",
+      (descriptor === "device" ? "Device " : "Interface ") + codes.map(formatByte).join("/"), "usb-identity"));
     return { values: [usbLocation(item), product, classification, item.protocol_name || "—", item.vid + " / " + item.pid] };
   });
   panel.append(node("h2", "USB 장치 식별"), makeTable(
@@ -315,7 +359,7 @@ function renderCommands() {
   const isSD = deviceSelection === "sd0";
   const allowedBuild = action => writeActions.has(action) ? observedBuild === "0x260B1403" :
     !extendedCommands.has(action) || ["0x260B1402", "0x260B1403"].includes(observedBuild);
-  const options = linuxMode ? (isSD ? ["identify", "cmd13", "read-block"] :
+  const options = showingPublished || (!current && !liveServer) ? [] : linuxMode ? (isSD ? ["identify", "cmd13", "read-block"] :
     deviceSelection === "usb-host" ? ["usb-info"] : ["usb-info", "usb-capacity", "usb-read"])
     .filter(action => linuxActions.includes(action)) : (isSD ? [...Object.values(sdActions), ...sdTools] :
     radios[deviceSelection] ? [deviceSelection + "-scan", deviceSelection + "-results"] :
@@ -323,8 +367,9 @@ function renderCommands() {
   if (!options.includes(selectedCommand)) selectedCommand = options.includes("cmd13") ? "cmd13" : options[0];
   const list = element("commands");
   const scroll = list.scrollTop;
-  const controls = (!linuxMode && isSD && sdCatalog.length ? sdTools : options).map(action => commandButton(action));
-  const catalog = !linuxMode && isSD ? sdCatalog.map(([code, name, status]) => {
+  const showCatalog = !showingPublished && !linuxMode && (liveServer || current) && isSD;
+  const controls = (showCatalog && sdCatalog.length ? sdTools : options).map(action => commandButton(action));
+  const catalog = showCatalog ? sdCatalog.map(([code, name, status]) => {
     const action = sdActions[code];
     if (action && allowedBuild(action)) return commandButton(action);
     return node("div", code + " (" + name + ") · " + (action ?
@@ -384,7 +429,7 @@ function renderParameters() {
     "multi-read": "연속 512바이트 블록 1~2개를 읽고 CMD12로 종료합니다.",
     probe: "카드 초기화 시퀀스를 실행합니다."
   };
-  element("parameter-note").textContent = !liveServer ? "저장된 캡처를 보고 있습니다. 보드 명령은 집의 실시간 Workbench에서 실행하세요." :
+  element("parameter-note").textContent = !liveServer ? "보드 명령은 집의 실시간 Workbench에서 실행할 수 있습니다." :
     linuxMode && ["read-block", "usb-read"].includes(action) ? "첫 2 GiB 이내에서 논리 블록 하나를 읽고 SHA-256을 표시합니다." :
     linuxMode && action === "cmd13" ? "Linux SD 진단 드라이버가 CMD13 상태와 CMD17 LBA 0의 CRC를 확인합니다." :
     linuxMode && !action ? "Refresh로 사용 가능한 장치를 확인하세요." : notes[action] || "";
@@ -395,13 +440,108 @@ function captureName(capture) {
 }
 
 function captureTab(capture) {
-  if (capture.transport === "Linux SSH" && !Object.keys(capture.registers || {}).length) {
+  if (["Linux SSH", "GitHub Pages"].includes(capture.transport) && !Object.keys(capture.registers || {}).length) {
     return capture.action === "ports" ? "Ports" : "Overview";
   }
   return defaultTab(capture.action);
 }
 
+function publishedInventory(sample) {
+  const mount = path => sample.storage.find(entry => entry?.mount === path);
+  const filesystem = entry => entry ? {summary: [entry.fs, entry.mount].filter(Boolean).join(" · ")} : null;
+  const card = sample.sdCard;
+  const sdMount = mount("/media/sd");
+  // Older feeds only reported the size of the mounted filesystem, not the card.
+  const present = Boolean(card || (!Object.hasOwn(sample, "sdCard") && sdMount));
+  const device = {id: "sd0", present, ready: Boolean(sdMount && present), product_name: card?.device,
+    capacity_bytes: card?.capacityBytes, card_type: card?.cardType || "SD (종류 미확인)",
+    filesystem: present ? filesystem(sdMount) : null};
+
+  const nodes = (Array.isArray(sample.usb) ? sample.usb : []).filter(entry =>
+    /^\d+-\d+(?:\.\d+)*$/.test(entry?.id) &&
+    /^[\da-f]{4}$/i.test(entry.vendorId) && /^[\da-f]{4}$/i.test(entry.productId));
+  const peripherals = [], devices = [];
+  const usbMount = mount("/media/usb");
+  for (const entry of nodes) {
+    const interfaces = Array.isArray(entry.interfaces) ? entry.interfaces.filter(Boolean) : [];
+    const hubIface = interfaces.find(i => i.class === 9);
+    const storageIface = interfaces.find(i => i.class === 8);
+    const iface = hubIface || storageIface || interfaces[0] || {};
+    const isHub = hubIface || entry.deviceClass === 9 || entry.portCount > 0 || nodes.some(child => child.id.startsWith(entry.id + "."));
+    const blocks = Array.isArray(entry.blockDevices) ? entry.blockDevices.filter(block => /^sd[a-z]+$/.test(block)) : [];
+    const item = {path: entry.id, port: entry.id.includes(".") ? Number(entry.id.split(".").at(-1)) : 0,
+      kind: isHub ? "hub" : blocks.length || storageIface || entry.deviceClass === 8 ? "storage" : "generic",
+      port_count: entry.portCount, label: "USB 장치", product: entry.product,
+      vid: "0x" + String(entry.vendorId).toUpperCase(), pid: "0x" + String(entry.productId).toUpperCase(),
+      device_class: entry.deviceClass, device_subclass: entry.deviceSubclass, device_protocol: entry.deviceProtocol,
+      interface_class: iface.class, interface_subclass: iface.subclass, interface_protocol: iface.protocol};
+    peripherals.push(item);
+    for (const block of blocks) {
+      const blockPath = "/dev/" + block;
+      const mounted = usbMount?.device?.replace(/\d+$/, "") === blockPath;
+      devices.push({id: blockPath, ready: true, present: true, product: entry.product, usb_path: entry.id,
+        filesystem: mounted ? filesystem(usbMount) : null});
+    }
+  }
+  // A mount in an older sample proves storage existed, but does not identify a hub port.
+  if (usbMount && !devices.some(entry => entry.filesystem)) {
+    devices.push({id: usbMount.device, present: true, ready: true, product: "USB 저장장치 (경로 미확인)", filesystem: filesystem(usbMount)});
+  }
+  const rootHub = peripherals.find(item => item.kind === "hub" && item.port === 0);
+  const usb = {state: "Linux USB", peripherals, devices,
+    hub: rootHub ? {path: rootHub.path, port_count: rootHub.port_count} : null};
+  const decoded = {"Linux": [sample.system.kernel, sample.system.arch].filter(Boolean).join(" "),
+    "SD 규격 (전체 용량 기준)": card?.cardType || "미확인", "USB 데이터 장치": nodes.length};
+  if (card) decoded["SD 전체 용량 (bytes)"] = card.capacityBytes;
+  if (device.filesystem) decoded["SD 파일시스템"] = device.filesystem.summary;
+  return {source: "PUBLISHED", transport: "GitHub Pages", action: "refresh", captured_at: sample.capturedAt, device, usb, decoded};
+}
+
+function showPublished() {
+  showingPublished = true;
+  current = publishedCapture;
+  waveformCapture = portCapture = null;
+  register = selectedField = "";
+  tab = "Overview";
+  usb = current?.usb || null;
+  updateDevice(current?.device || {id: "sd0"});
+  if (!current || (deviceSelection !== "usb-host" && !usb?.devices.some(item => item.id === deviceSelection))) {
+    deviceSelection = "sd0";
+  }
+  element("inventory-source").textContent = current ? publishedStale ? "이전 측정" : "보드 측정" : "미확인";
+  element("mode").textContent = current ? publishedStale ? "이전 측정" : "Linux 측정" : "측정 대기";
+  element("connection").textContent = publishedMessage;
+  element("export").disabled = !current;
+  renderDevices();
+  renderCommands();
+  render();
+}
+
+if (publishedPage) {
+  document.addEventListener("de2-remote-reading", ({detail}) => {
+    const sample = detail.reading.snapshot;
+    publishedStale = detail.stale || !sample;
+    if (detail.visibility !== "private") {
+      publishedCapture = null;
+      publishedMessage = "이 피드는 시스템 요약만 제공합니다.";
+    } else {
+      if (sample) publishedCapture = publishedInventory(sample);
+      publishedMessage = publishedCapture ? (publishedStale ? "이전 보드 측정 · " : "보드 측정 · ") +
+        new Date(publishedCapture.captured_at).toLocaleString("ko-KR") : "아직 보드 측정값이 없습니다.";
+    }
+    if (showingPublished) showPublished();
+  });
+  document.addEventListener("de2-remote-message", ({detail}) => {
+    if (detail.locked) publishedCapture = null;
+    publishedMessage = detail.message;
+    publishedStale = true;
+    if (showingPublished) showPublished();
+  });
+  element("refresh").addEventListener("click", showPublished);
+}
+
 function choose(capture, { preferredTab } = {}) {
+  showingPublished = false;
   current = capture;
   waveformCapture = validWaveform(capture.waveform) ? capture.waveform : null;
   if (!liveServer) {
@@ -411,6 +551,7 @@ function choose(capture, { preferredTab } = {}) {
     usb = capture.usb || (capture.usb_device ? { devices: [capture.usb_device] } : null);
     selectDevice(capture.usb_device?.id || "sd0");
     const connection = element("connection");
+    element("inventory-source").textContent = capture.example === true ? "예시" : "저장된 측정";
     connection.textContent = capture.example === true
       ? "장치와 레지스터의 표시 예시입니다. 저장한 측정값은 Open Results…에서 열 수 있습니다."
       : "저장한 측정 결과 · " + new Date(capture.captured_at).toLocaleString("ko-KR");
@@ -649,9 +790,10 @@ function fieldTable(rows, all) {
 
 function overview() {
   const device = current.usb_device || current.device;
-  if (current.transport === "Linux SSH") {
+  if (["Linux SSH", "GitHub Pages"].includes(current.transport)) {
     const panel = node("div", undefined, "inner");
-    panel.append(pairs({"측정": captureName(current), "시각": current.captured_at, "연결": current.transport,
+    panel.append(pairs({"측정": showingPublished ? "보드 장치 목록" : captureName(current), "시각": current.captured_at,
+      "연결": showingPublished ? "GitHub Pages" : current.transport,
       ...(current.lba != null ? {"LBA": current.lba} : {}),
       ...(current.bytes != null ? {"데이터 바이트": current.bytes} : {}), ...current.decoded}));
     appendUsbIdentities(panel, current.usb);
@@ -1012,8 +1154,9 @@ function radioPanel(kind) {
 
 function render() {
   disconnectWaveform();
-  const linuxView = current?.transport === "Linux SSH" || (linuxMode && !current);
-  const availableTabs = linuxView ? ["Overview", "Registers", "Fields", ...(current?.raw_hex ? ["Raw Data"] : []), "Ports"] : tabs;
+  const linuxView = ["Linux SSH", "GitHub Pages"].includes(current?.transport) || (linuxMode && !current);
+  const availableTabs = showingPublished || (!current && !liveServer) ? ["Overview"] : linuxView ?
+    ["Overview", "Registers", "Fields", ...(current?.raw_hex ? ["Raw Data"] : []), "Ports"] : tabs;
   if (!availableTabs.includes(tab)) tab = "Overview";
   element("tabs").replaceChildren(...availableTabs.map(label => {
     const control = button(label, () => {
@@ -1033,6 +1176,11 @@ function render() {
     return button(label, () => {
       followedRadio = null;
       choose(capture, { preferredTab: preferred });
+      if (liveServer) {
+        element("mode").textContent = "저장된 측정";
+        element("connection").textContent = "선택한 측정 · " + time.toLocaleString("ko-KR") +
+          " · Device Explorer는 마지막으로 조회한 장치 목록입니다.";
+      }
     }, current === capture ? "selected" : "");
   }));
   describe(readFields(register).find(row => row.field.field_name === selectedField));
@@ -1041,7 +1189,7 @@ function render() {
     "SD Command Workbench": workbench, Ports: portPanel, "Wi-Fi": () => radioPanel("wifi"), Bluetooth: () => radioPanel("bluetooth"), Waveform: () => waveformPanel(waveformCapture, current?.waveform_error) };
   const surface = element("surface");
   surface.replaceChildren(current || tab === "Ports" || tab === "Waveform" ? panels[tab]() :
-    node("p", linuxMode ? "Refresh로 Linux 보드의 SD·USB 장치를 읽으세요." :
+    node("p", showingPublished ? publishedMessage : linuxMode ? "Refresh로 Linux 보드의 SD·USB 장치를 읽으세요." :
       liveServer ? "Connect USB를 누르거나 저장한 결과를 여세요." : "Open Results…에서 저장한 결과를 여세요.", "inner"));
   if (tab === "Registers" || tab === "Fields") {
     const row = surface.querySelector("tbody .selected");
@@ -1148,6 +1296,7 @@ async function run(action, captureWaveform = false, keyboardTarget = null) {
     if (linuxMode) {
       if (capture.transport !== "Linux SSH" || capture.action !== action) throw new Error("Linux 진단 응답을 확인할 수 없습니다.");
       if (Array.isArray(capture.linux_actions)) linuxActions = capture.linux_actions;
+      if (capture.device || capture.usb) element("inventory-source").textContent = "보드 측정";
       updateDevice(capture.device);
       updateUsb(capture.usb, capture.usb_device);
       renderCommands();
@@ -1183,6 +1332,7 @@ async function run(action, captureWaveform = false, keyboardTarget = null) {
     observedBuild = capture.build || observedBuild;
     updateDevice(capture.device);
     updateUsb(capture.usb, capture.usb_device);
+    if (capture.device || capture.usb) element("inventory-source").textContent = "보드 측정";
     element("connection").textContent = "Transport: USB Bulk · Vendor Bulk 64B · Connected (FPGA confirmed) · Build " +
       capture.build + " · RV32";
     addCapture(capture, capture.waveform ? "Waveform" : defaultTab(action));
@@ -1199,7 +1349,10 @@ async function run(action, captureWaveform = false, keyboardTarget = null) {
   } catch (error) {
     const message = commandLabel(action) + " 실패 · " + error.message;
     announce(message, true);
-    if (linuxMode) element("connection").textContent = message + (current ? " · 마지막 결과를 표시합니다." : "");
+    if (linuxMode) {
+      element("connection").textContent = message + (current ? " · 마지막 결과를 표시합니다." : "");
+      if (current && (sdDevice || usb)) element("inventory-source").textContent = "이전 측정";
+    }
   } finally {
     busy = false;
     if (keyboardTarget && current?.source === "LIVE") followedRadio = kind;
@@ -1323,9 +1476,10 @@ async function initialize() {
     sdCatalog = data.commands;
     if (data.latest.usb_names) usbNameCatalog = data.latest.usb_names;
     const example = { ...data.latest.snapshot, source: "OFFLINE", example: true };
-    history = history.filter(capture => capture.example !== true);
-    history.push(example);
-    choose(history[0], { preferredTab: captureTab(history[0]) });
+    element("example").hidden = false;
+    element("example").addEventListener("click", () => choose(example, {preferredTab: captureTab(example)}));
+    if (showingPublished) showPublished();
+    else { renderDevices(); renderCommands(); render(); }
     return;
   }
   const [dictionary, latest, catalog] = await Promise.all(["./registers.json", apiBase + "latest", "./sd-commands.json"].map(async path => {
@@ -1345,6 +1499,7 @@ async function initialize() {
   observedBuild = latest.snapshot?.build || observedBuild;
   updateDevice(latest.device);
   updateUsb(latest.usb);
+  if (latest.device || latest.usb) element("inventory-source").textContent = "최근 측정";
   if (!current && latest.snapshot) {
     const usbDevice = latest.snapshot.usb_device;
     if (usbDevice && usb?.devices?.some(device => device.id === usbDevice.id)) {
@@ -1358,9 +1513,9 @@ async function initialize() {
     const initialTab = captureTab(latest.snapshot);
     if (initialTab === "Bluetooth" && latest.usb?.bluetooth) followedRadio = "bluetooth";
     addCapture(latest.snapshot, initialTab);
+    element("mode").textContent = "최근 측정";
     if (followedRadio === "bluetooth") watchMedia();
   }
-  else if (!current && history.length) choose(history[0], { preferredTab: captureTab(history[0]) });
   else render();
   renderCommands();
 }

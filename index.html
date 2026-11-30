@@ -14,6 +14,7 @@
   const localTest = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname) &&
     new URLSearchParams(location.search).get("remote-test") === "1";
   if (!pages && !localTest) return;
+  document.documentElement.dataset.publishedWorkbench = "true";
   const fragment = new URLSearchParams(location.hash.slice(1));
   const key = fragment.get("de2-key");
   if (key !== null) history.replaceState(history.state, "", location.pathname + location.search);
@@ -25,6 +26,9 @@
       await mountRemoteStatus(panel, key);
     } catch {
       panel.textContent = "DE2 실시간 상태 화면을 불러오지 못했습니다. 페이지를 새로 고쳐 주세요.";
+      document.dispatchEvent(new CustomEvent("de2-remote-message", {detail: {
+        locked: true, stale: true, message: panel.textContent,
+      }}));
     }
   }, {once: true});
 })();
@@ -45,6 +49,7 @@
     <button id="ping">PING</button>
     <button id="ports">Port Status</button>
     <button id="open">Open Results…</button>
+    <button id="example" hidden>예시 열기</button>
     <select id="format" aria-label="내보내기 형식"><option value="json">Snapshot JSON</option><option value="bin">Raw Binary</option></select>
     <button id="export" disabled>Export…</button>
     <input type="file" id="file" accept=".json,application/json" hidden>
@@ -60,7 +65,7 @@
         <tr><th scope="col">Device</th><th scope="col">상태</th></tr>
       </thead>
       <tbody>
-      <tr><td>▾ SD</td><td>cached</td></tr>
+      <tr><td>▾ SD</td><td id="inventory-source">미확인</td></tr>
       <tr class="selected" id="sd-row"><td><button id="device-name" class="row-button" aria-pressed="true">sd0</button></td><td id="device-state">N/A</td></tr>
       <tr id="usb-root"><td><button id="usb-host" class="row-button" aria-pressed="false">▾ USB Host</button></td><td id="usb-state">N/A</td></tr>
       </tbody>

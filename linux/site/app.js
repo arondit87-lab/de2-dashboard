@@ -49,6 +49,25 @@
       check(Array.isArray(items) && items.length <= max);
       return items.map((item) => convert(object(item)));
     }
+    function byte(n) {
+      check(Number.isInteger(n) && n >= 0 && n <= 255);
+      return n;
+    }
+    function usbDevice(u) {
+      const entry = {id: string(u.id), vendorId: string(u.vendorId), productId: string(u.productId),
+        product: string(u.product)};
+      for (const name of ["deviceClass", "deviceSubclass", "deviceProtocol", "portCount"]) {
+        if (u[name] != null) entry[name] = byte(u[name]);
+      }
+      if (u.interfaces != null) entry.interfaces = rows(u.interfaces, 255, (i) => ({
+        class: byte(i.class), subclass: byte(i.subclass), protocol: byte(i.protocol),
+      }));
+      if (u.blockDevices != null) {
+        check(Array.isArray(u.blockDevices) && u.blockDevices.length <= 256);
+        entry.blockDevices = u.blockDevices.map(string);
+      }
+      return entry;
+    }
     const o = object(raw);
     check(o.schema === "de2-linux/v1");
     check(typeof o.capturedAt === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?Z$/.test(o.capturedAt)
@@ -77,15 +96,15 @@
       schema: o.schema, capturedAt: o.capturedAt,
       system: { kernel: string(sys.kernel), arch: string(sys.arch), uptimeSeconds: metric(sys.uptimeSeconds) },
       cpu,
+      ...(o.sdCard ? {sdCard: {device: string(o.sdCard.device), cardType: o.sdCard.cardType == null ? null : string(o.sdCard.cardType),
+        typeSource: o.sdCard.typeSource == null ? null : string(o.sdCard.typeSource), capacityBytes: metric(o.sdCard.capacityBytes)}} : {}),
       memory: { totalKiB: metric(mem.totalKiB), availableKiB: metric(mem.availableKiB), freeKiB: metric(mem.freeKiB) },
       load: o.load === null ? null : o.load.slice(),
       storage: rows(o.storage, 128, (s) => ({
         mount: string(s.mount), device: string(s.device), fs: string(s.fs),
         totalKiB: metric(s.totalKiB), availableKiB: metric(s.availableKiB), io: ioStats(s.io),
       })),
-      usb: rows(o.usb, 256, (u) => ({
-        id: string(u.id), vendorId: string(u.vendorId), productId: string(u.productId), product: string(u.product),
-      })),
+      usb: rows(o.usb, 256, usbDevice),
       network: rows(o.network, 128, (n) => ({
         name: string(n.name), state: string(n.state), rxBytes: metric(n.rxBytes), txBytes: metric(n.txBytes),
       })),
@@ -243,8 +262,25 @@
       if (s.io) item.append(element("div", "row-detail", "누적 읽기 " + size(s.io.readBytes, 0) + " · 쓰기 " + size(s.io.writtenBytes, 0)));
       return item;
     });
-    list("usb", usb, "수집된 USB 장치가 없습니다.", (u) =>
-      row(u.product || "제품명 미확인", u.vendorId && u.productId ? u.vendorId + ":" + u.productId : unknown, u.id));
+    if (sample.sdCard) {
+      const card = sample.sdCard;
+      byId("storage").prepend(row(card.cardType || "SD 카드", size(card.capacityBytes, 0),
+        card.device + " · 카드 전체 용량 기준"));
+    }
+    const usbPaths = new Set(usb.map(device => device.id));
+    list("usb", usb, "수집된 USB 장치가 없습니다.", (u) => {
+      const child = /^(\d+-\d+(?:\.\d+)*)\.(\d+)$/.exec(u.id);
+      const detail = [child ? u.id + " · 허브 " + child[1] + " 논리 포트 " + child[2] : u.id];
+      if (u.portCount > 0 && /^\d+-/.test(u.id)) {
+        const unreported = Array.from({length: u.portCount}, (_, index) => index + 1)
+          .filter(port => !usbPaths.has(u.id + "." + port));
+        if (unreported.length) detail.push("USB 데이터 장치 미검출 · 논리 포트 " + unreported.join(", "));
+      }
+      if (u.blockDevices?.length) detail.push(u.blockDevices.map(name => "/dev/" + name).join(", "));
+      const bluetooth = u.interfaces?.some(i => i.class === 224 && i.subclass === 1 && i.protocol === 1);
+      const title = u.product || (bluetooth ? "Bluetooth Programming Interface" : "제품명 미제공");
+      return row(title, u.vendorId && u.productId ? u.vendorId + ":" + u.productId : unknown, detail.join(" · "));
+    });
     const stateNames = new Map([["up", "활성"], ["down", "비활성"], ["unknown", "상태 미확인"]]);
     list("network", network, "수집된 네트워크 인터페이스가 없습니다.", (n) =>
       row(n.name, stateNames.get(n.state) || n.state || unknown,
