@@ -599,6 +599,10 @@ function choose(capture, { preferredTab } = {}) {
     updateDevice(capture.device || { id: "sd0" });
     usb = capture.usb || (capture.usb_device ? { devices: [capture.usb_device] } : null);
     selectDevice(capture.usb_device?.id || "sd0");
+    if (isLinuxCapture(capture) && linuxSdActions.includes(capture.action)) {
+      selectedCommand = capture.action;
+      renderCommands();
+    }
     const connection = element("connection");
     element("inventory-source").textContent = capture.example === true ? "예시" : "저장된 측정";
     connection.textContent = capture.example === true
@@ -926,7 +930,7 @@ function rawPanel() {
   const disk = current.usb?.devices?.find(d => d.id === deviceSelection);
   const payload = showingPublished && disk ? "" : rawPayload();
   if (!payload) return node("p", isLinuxCapture(current)
-    ? "이 측정에 원본 바이트가 없습니다. 집 Workbench에서 블록 읽기를 실행한 뒤 결과를 열 수 있습니다."
+    ? "이 측정에는 원본 바이트가 없습니다. 집 웹의 블록 읽기는 LBA, 바이트 수와 SHA-256을 반환합니다."
     : "이 기록에 Raw Binary가 없습니다.", "inner");
   const bytes = payload.match(/../g);
   const lines = [];
@@ -991,7 +995,8 @@ function workbench() {
     const options = linuxSdActions.filter(action => supported.includes(action));
     panel.append(node("h2", "SD 카드 명령"));
     if (!options.length) {
-      panel.append(node("p", "이 측정에서 지원을 확인한 SD 명령이 없습니다."));
+      panel.append(node("p", sdDevice?.present === false ? "보드에서 SD 카드를 감지하지 못했습니다." :
+        "이 측정에서 지원을 확인한 SD 명령이 없습니다."));
     } else {
       const controls = node("div", undefined, "workbench-actions");
       for (const action of options) {
@@ -1019,8 +1024,9 @@ function workbench() {
         } else if (diag["CMD17 LBA"] != null) {
           panel.append(pairs({"CMD17 LBA": diag["CMD17 LBA"], "전송 (bytes)": diag["전송 (bytes)"],
             "CRC16": diag.CRC16, "Wire / software CRC": diag["Wire / software CRC"]}));
-        } else if (current.action === "read-block" && current.raw_hex) {
-          panel.append(pairs({"LBA": current.lba, "전송 (bytes)": current.bytes, "SHA-256": current.sha256}));
+        } else if (current.action === "read-block" && current.bytes != null) {
+          panel.append(pairs({"LBA": current.lba, "전송 (bytes)": current.bytes,
+            "SHA-256": current.sha256 || current.decoded?.["SHA-256"]}));
         } else panel.append(node("p", "이 측정에는 SD 블록 읽기 결과가 없습니다."));
         if (linuxMode) {
           if (selectedCommand === "read-block") {
@@ -1436,7 +1442,7 @@ async function run(action, captureWaveform = false, keyboardTarget = null) {
       renderCommands();
       element("connection").textContent = "Linux SSH · " + commandLabel(action) + " 완료 · " +
         new Date(capture.captured_at).toLocaleString("ko-KR");
-      addCapture(capture, current && action === "refresh" ? tab : captureTab(capture));
+      addCapture(capture, action === "refresh" ? tab : captureTab(capture));
       announce(commandLabel(action) + " 완료");
       return;
     }
@@ -1570,11 +1576,13 @@ element("file").addEventListener("change", async event => {
   }
 });
 
-element("sd-row").addEventListener("click", () => {
+element("sd-row").addEventListener("click", async () => {
+  if (linuxMode && !hardwareReady) await initialLoad;
   selectDevice("sd0");
-  if (current && (linuxMode || isLinuxCapture(current))) {
+  if (linuxMode || isLinuxCapture(current)) {
     tab = "SD Command Workbench";
     render();
+    if (linuxMode && !sdDevice) await run("refresh");
   }
 });
 element("usb-host").addEventListener("click", () => selectDevice("usb-host"));
@@ -1660,4 +1668,4 @@ async function initialize() {
   renderCommands();
 }
 
-initialize().catch(error => announce(error.message, true)).finally(() => { element("open").disabled = false; });
+const initialLoad = initialize().catch(error => announce(error.message, true)).finally(() => { element("open").disabled = false; });
