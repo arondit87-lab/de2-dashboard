@@ -71,7 +71,7 @@ const commands = {
 const sdActions = { CMD6: "cmd6", CMD13: "cmd13", ACMD13: "sd-status", CMD17: "read-block",
   CMD18: "multi-read", ACMD22: "sd-written-blocks", CMD24: "sd-write", ACMD51: "scr" };
 const sdTools = ["probe", "identify", "read-check", "scan", "trace", "statistics", "last-error"];
-const lbaActions = new Set(["read-block", "multi-read", "read-check", "scan", "usb-read", "usb-read-check",
+const lbaActions = new Set(["read-block", "sd-cmd17", "multi-read", "read-check", "scan", "usb-read", "usb-read-check",
   "sd-write", "usb-write", "wave-sd-read", "wave-usb-read"]);
 const countActions = new Set(["read-check", "scan", "usb-read-check"]);
 const hostCommands = ["usb-info", "usb-rescan"];
@@ -124,9 +124,12 @@ const display = value => value === null || value === undefined ? "N/A" :
   Array.isArray(value) || typeof value === "object" ? JSON.stringify(value) : String(value);
 const hex = value => "0x" + value.toString(16).toUpperCase();
 const linuxLabels = { identify: "SD 장치와 마운트 정보", "usb-info": "USB 장치 목록",
+  "sd-registers": "SD 레지스터", "sd-block-stats": "SD 카드 I/O 통계",
+  "sd-card-status": "CMD13 (SEND_STATUS)", cmd13: "CMD13 + CMD17 · 상태·CRC 진단",
+  "sd-cmd17": "CMD17 (READ_SINGLE_BLOCK) · 카드 직접 읽기",
   "read-block": "SD 블록 읽기 · SHA-256", "usb-read": "USB 블록 읽기 · SHA-256",
   "usb-capacity": "USB 블록 장치 용량", ping: "PING · SSH 응답 확인" };
-const linuxSdActions = ["identify", "cmd13", "read-block"];
+const linuxSdActions = ["identify", "sd-registers", "sd-card-status", "cmd13", "sd-cmd17", "read-block", "sd-block-stats"];
 const isLinuxCapture = capture => ["Linux SSH", "GitHub Pages"].includes(capture?.transport);
 function commandLabel(action, linux = linuxMode) {
   if (showingPublished && action === "read-block") return "SD 블록 읽기 · CMD17 진단";
@@ -410,6 +413,11 @@ function renderParameters() {
     element(id).labels[0].hidden = !visible;
   };
   setVisible("lba", !showingPublished && lbaActions.has(action));
+  if (linux && ["read-block", "sd-cmd17"].includes(action)) element("lba").max = linuxSdMaxLba();
+  else if (linux && action === "usb-read") {
+    const device = usb?.devices?.find(d => d.id === deviceSelection);
+    element("lba").max = Math.floor(0x7fffffff / (device?.logical_block_size || 512));
+  } else element("lba").max = 0xffffffff;
   setVisible("blocks", action === "multi-read");
   setVisible("count", countActions.has(action));
   setVisible("stats", action === "statistics");
@@ -445,9 +453,17 @@ function renderParameters() {
   };
   element("parameter-note").textContent = showingPublished ? (action ? "선택하면 최근 측정 결과를 엽니다. 새 명령은 집 Workbench에서 실행하세요." : "") :
     !liveServer ? "보드 명령은 집의 실시간 Workbench에서 실행할 수 있습니다." :
-    linuxMode && ["read-block", "usb-read"].includes(action) ? "첫 2 GiB 이내에서 논리 블록 하나를 읽고 SHA-256을 표시합니다." :
+    linuxMode && action === "sd-cmd17" ? "카드에 CMD17을 전송해 지정한 LBA의 512바이트를 읽고 SHA-256을 표시합니다. 최대 LBA " + element("lba").max :
+    linuxMode && ["read-block", "usb-read"].includes(action) ? "논리 블록 하나를 읽고 SHA-256을 표시합니다. 최대 LBA " + element("lba").max :
     linuxMode && action === "cmd13" ? "Linux SD 진단 드라이버가 CMD13 상태와 CMD17 LBA 0의 CRC를 확인합니다." :
     linuxMode && !action ? "Refresh로 사용 가능한 장치를 확인하세요." : notes[action] || "";
+}
+
+function linuxSdMaxLba() {
+  if (Number.isSafeInteger(sdDevice?.max_read_lba) && sdDevice.max_read_lba >= 0) return sdDevice.max_read_lba;
+  const size = sdDevice?.logical_block_size || 512;
+  const blocks = Math.floor((sdDevice?.capacity_bytes || Infinity) / size);
+  return Math.min(blocks - 1, Math.floor(0x7fffffff / size));
 }
 
 function captureName(capture) {
@@ -456,10 +472,18 @@ function captureName(capture) {
 
 function inspectPublishedCommand() {
   if (!current || !selectedCommand) return;
-  if (selectedCommand === "cmd13" && current.registers?.CARD_STATUS) {
+  if (["cmd13", "sd-card-status"].includes(selectedCommand) && current.registers?.CARD_STATUS) {
     tab = "Registers";
     register = "CARD_STATUS";
     selectedField = defaultField(register);
+  } else if (selectedCommand === "sd-registers" && (current.sd_controller || current.registers?.CID)) {
+    tab = "Registers";
+    if (current.registers?.CID) {
+      register = "CID";
+      selectedField = defaultField(register);
+    }
+  } else if (selectedCommand === "sd-block-stats" && current.sd_block_stats) {
+    tab = "Statistics";
   } else if (deviceSelection === "sd0") {
     tab = "SD Command Workbench";
   } else {
@@ -469,6 +493,9 @@ function inspectPublishedCommand() {
 }
 
 function captureTab(capture) {
+  if (isLinuxCapture(capture) && capture.action === "sd-block-stats") return "Statistics";
+  if (isLinuxCapture(capture) && capture.action === "sd-registers") return "Registers";
+  if (isLinuxCapture(capture) && capture.action === "sd-card-status") return "Registers";
   if (isLinuxCapture(capture) && !Object.keys(capture.registers || {}).length) {
     if (capture.raw_hex) return "Raw Data";
     return capture.action === "ports" ? "Ports" : "Overview";
@@ -485,7 +512,7 @@ function publishedInventory(sample) {
   const present = Boolean(card || (!Object.hasOwn(sample, "sdCard") && sdMount));
   const device = {id: "sd0", present, ready: Boolean(sdMount && present), product_name: card?.device,
     capacity_bytes: card?.capacityBytes, card_type: card?.cardType || "SD (종류 미확인)",
-    logical_block_size: card?.logicalBlockBytes,
+    logical_block_size: card?.logicalBlockBytes, sd_cli: card?.sdCli === true,
     filesystem: present ? filesystem(sdMount) : null};
 
   const nodes = (Array.isArray(sample.usb) ? sample.usb : []).filter(entry =>
@@ -532,6 +559,7 @@ function publishedInventory(sample) {
   return {source: "PUBLISHED", transport: "GitHub Pages", action: "refresh", captured_at: sample.capturedAt, device, usb, decoded,
     linux_actions: Array.isArray(diagnostics.linux_actions) ? diagnostics.linux_actions : legacyActions,
     registers: diagnostics.registers || {}, registerValidity: diagnostics.registerValidity || {},
+    sd_controller: diagnostics.sd_controller, sd_block_stats: diagnostics.sd_block_stats,
     sd_diagnostic: diagnostics.decoded || {}, port_status: diagnostics.ports || {},
     storage: sample.storage, network: sample.network || []};
 }
@@ -775,11 +803,27 @@ function selectField(row) {
   render();
 }
 
+const sdControllerLabels = {
+  rca: "RCA", card_type: "카드 주소 지정 유형", sectors: "전체 섹터 수", write_protected: "쓰기 보호",
+  flags: "카드 플래그", controller_status: "컨트롤러 상태", sequence: "작업 순번",
+  last_cmd: "마지막 명령", arg: "마지막 명령 인자", response: "마지막 응답", response_crc: "명령 응답 CRC 상태",
+  commands: "누적 명령 수", statuses: "누적 CMD13 수", data_cmd: "데이터 명령",
+  data_arg: "데이터 명령 인자", data_bytes: "데이터 길이 (바이트)", data_crc: "데이터 CRC 레지스터",
+  data_flags: "데이터 플래그", lba: "선택 LBA", staged_words: "준비된 쓰기 워드 수"
+};
+function controllerTable(controller) {
+  const asHex = ["rca", "flags", "controller_status", "arg", "response", "data_arg", "data_crc", "data_flags"];
+  return makeTable(["드라이버 필드", "항목", "측정값"], Object.entries(controller).map(([key, value]) => ({
+    values: [key, sdControllerLabels[key] || key, asHex.includes(key) && Number.isInteger(value) ? hex(value) : value]
+  })));
+}
+
 function registerPanel(all) {
   const ids = Object.keys(current.registers || {});
   const inner = node("div", undefined, "inner");
   if (!ids.length) {
-    inner.append(node("p", "이 결과에 레지스터 원본이 없습니다."));
+    if (current.sd_controller) inner.append(node("h2", "SD 컨트롤러"), controllerTable(current.sd_controller));
+    else inner.append(node("p", "이 결과에 레지스터 원본이 없습니다."));
     return inner;
   }
   let rows = all ? ids.flatMap(readFields) : readFields(register);
@@ -828,6 +872,7 @@ function registerPanel(all) {
     [id, field.field_name, field.description_ko].join(" ").toLowerCase().includes(search.toLowerCase()));
   tableSlot.append(fieldTable(rows, all));
   inner.append(tableSlot);
+  if (!all && current.sd_controller) inner.append(node("h2", "SD 컨트롤러"), controllerTable(current.sd_controller));
   return inner;
 }
 
@@ -964,12 +1009,27 @@ function tracePanel() {
   return result;
 }
 
+const sdStatLabels = {
+  read_ios: "완료한 읽기", read_merges: "병합된 읽기", read_sectors: "읽은 섹터 (512 B)",
+  read_ms: "읽기 시간 (ms)", write_ios: "완료한 쓰기", write_merges: "병합된 쓰기",
+  write_sectors: "쓴 섹터 (512 B)", write_ms: "쓰기 시간 (ms)", in_flight: "진행 중인 I/O",
+  io_ms: "I/O 시간 (ms)", weighted_io_ms: "가중 I/O 시간 (ms)", discard_ios: "완료한 discard",
+  discard_merges: "병합된 discard", discard_sectors: "discard 섹터 (512 B)", discard_ms: "discard 시간 (ms)",
+  flush_ios: "완료한 flush", flush_ms: "flush 시간 (ms)"
+};
+
 function statisticsPanel() {
   if (isLinuxCapture(current) && !current.statistics) {
+    const panel = node("div", undefined, "inner");
+    if (current.sd_block_stats) {
+      panel.append(node("h2", "SD 카드 전체 · /dev/de2sd0"), makeTable(["드라이버 필드", "항목", "값"],
+        Object.entries(current.sd_block_stats).map(([key, value]) => ({values: [key, sdStatLabels[key] || key, value]}))));
+    }
     const measured = (current.storage || []).filter(s => s.io);
-    if (!measured.length) return node("p", "이 측정에는 저장장치 I/O 통계가 없습니다.", "inner");
-    return makeTable(["마운트", "누적 읽기", "읽은 바이트", "누적 쓰기", "쓴 바이트"], measured.map(s => ({
-      values: [s.mount, s.io.reads, s.io.readBytes, s.io.writes, s.io.writtenBytes]})));
+    if (measured.length) panel.append(makeTable(["마운트", "누적 읽기", "읽은 바이트", "누적 쓰기", "쓴 바이트"],
+      measured.map(s => ({values: [s.mount, s.io.reads, s.io.readBytes, s.io.writes, s.io.writtenBytes]}))));
+    if (!panel.childElementCount) panel.append(node("p", "이 측정에는 저장장치 I/O 통계가 없습니다."));
+    return panel;
   }
   if (["scan", "read-check", "usb-read-check"].includes(current.action)) {
     const { job_id, lba, requested, completed, attempted, error_code, range_summary: range } = current;
@@ -1010,13 +1070,32 @@ function workbench() {
       }
       panel.append(controls);
       if (deviceSelection === "sd0" && options.includes(selectedCommand)) {
-        const diag = current.sd_diagnostic || (current.action === "cmd13" ? current.decoded : {});
+        const diag = current.sd_diagnostic || (["cmd13", "sd-card-status"].includes(current.action) ? current.decoded : {});
         if (selectedCommand === "identify") {
           panel.append(pairs({"카드 규격": sdDevice?.card_type, "전체 용량 (bytes)": sdDevice?.capacity_bytes,
             "논리 블록 크기 (bytes)": sdDevice?.logical_block_size, "파일시스템": filesystemSummary(sdDevice) || "마운트 정보 없음"}));
-        } else if (selectedCommand === "cmd13") {
+        } else if (selectedCommand === "sd-registers") {
+          if (current.sd_controller) {
+            const rca = current.sd_controller.rca;
+            panel.append(pairs({"CID (CMD2)": current.registers?.CID, "RCA (CMD3)": Number.isInteger(rca) ? hex(rca) : null}),
+              button("레지스터와 컨트롤러 필드 보기", () => {
+                register = current.registers?.CID ? "CID" : register;
+                selectedField = defaultField(register); tab = "Registers"; render();
+              }));
+          } else panel.append(node("p", "이 측정에는 SD 레지스터 캡처가 없습니다."));
+        } else if (selectedCommand === "sd-block-stats") {
+          if (current.sd_block_stats) panel.append(statisticsPanel());
+          else panel.append(node("p", "이 측정에는 SD 카드 전체의 I/O 통계가 없습니다."));
+        } else if (["cmd13", "sd-card-status"].includes(selectedCommand)) {
           if (current.registers?.CARD_STATUS) {
-            panel.append(pairs({"CMD13 R1": current.registers.CARD_STATUS, "상태": diag["상태"]}),
+            const status = {"CMD13 R1": current.registers.CARD_STATUS};
+            if (diag["상태"]) status["상태"] = diag["상태"];
+            if (diag.CURRENT_STATE != null) status.CURRENT_STATE = diag.CURRENT_STATE;
+            if (diag.READY_FOR_DATA != null) status.READY_FOR_DATA = diag.READY_FOR_DATA;
+            if (selectedCommand === "cmd13" && diag["CMD17 LBA"] != null) {
+              Object.assign(status, {"CMD17 LBA": diag["CMD17 LBA"], "전송 (bytes)": diag["전송 (bytes)"], CRC16: diag.CRC16});
+            }
+            panel.append(pairs(status),
               button("레지스터 필드 보기", () => {
                 register = "CARD_STATUS"; selectedField = defaultField(register); tab = "Registers"; render();
               }));
@@ -1024,15 +1103,15 @@ function workbench() {
         } else if (diag["CMD17 LBA"] != null) {
           panel.append(pairs({"CMD17 LBA": diag["CMD17 LBA"], "전송 (bytes)": diag["전송 (bytes)"],
             "CRC16": diag.CRC16, "Wire / software CRC": diag["Wire / software CRC"]}));
-        } else if (current.action === "read-block" && current.bytes != null) {
+        } else if (current.action === selectedCommand && ["sd-cmd17", "read-block"].includes(selectedCommand) && current.bytes != null) {
           panel.append(pairs({"LBA": current.lba, "전송 (bytes)": current.bytes,
             "SHA-256": current.sha256 || current.decoded?.["SHA-256"]}));
         } else panel.append(node("p", "이 측정에는 SD 블록 읽기 결과가 없습니다."));
         if (linuxMode) {
-          if (selectedCommand === "read-block") {
+          if (["sd-cmd17", "read-block"].includes(selectedCommand)) {
             const label = node("label", "LBA ");
             const lba = node("input");
-            lba.type = "number"; lba.min = "0"; lba.max = String(Math.floor(0x7fffffff / (sdDevice?.logical_block_size || 512)));
+            lba.type = "number"; lba.min = "0"; lba.max = String(linuxSdMaxLba());
             lba.value = element("lba").value;
             lba.addEventListener("input", () => { element("lba").value = lba.value; });
             label.append(lba); panel.append(label);
@@ -1041,6 +1120,9 @@ function workbench() {
           execute.disabled = busy || !hardwareReady;
           panel.append(execute);
         } else panel.append(node("p", "새 명령이나 다른 LBA 읽기는 집 Workbench에서 실행하세요."));
+      }
+      if (sdDevice?.sd_cli) {
+        panel.append(node("p", "CMD24 (WRITE_BLOCK)는 SD 마운트를 모두 해제한 뒤 보드 셸의 de2-sd로 실행합니다."));
       }
     }
   }
